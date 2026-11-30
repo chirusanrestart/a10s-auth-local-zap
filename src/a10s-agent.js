@@ -4,14 +4,14 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 
-const WS_URL = process.env.WS_URL;
-const WS_TOKEN = process.env.WS_TOKEN;
+const WS_URL = process.env.WS_URL || 'wss://nina-bot.hostless.app/storage';
+const A10S_TOKEN = process.env.A10S_TOKEN;
 const AUTH_DIR = path.resolve(process.env.AUTH_DIR || './auth-data');
 const RECONNECT_DELAY_MS = Number(process.env.RECONNECT_DELAY_MS || 3000);
 const JOURNAL_PATH = path.join(AUTH_DIR, 'pending-batch.json');
 
-if (!WS_URL || !WS_TOKEN) {
-  throw new Error('A10s agent requires WS_URL and WS_TOKEN in .env');
+if (!WS_URL || !A10S_TOKEN) {
+  throw new Error('A10s agent requires WS_URL and A10S_TOKEN in .env');
 }
 
 let writeQueue = Promise.resolve();
@@ -180,7 +180,7 @@ function connect() {
   const ws = new WebSocket(WS_URL, { handshakeTimeout: 15000 });
 
   ws.on('open', () => {
-    ws.send(JSON.stringify({ kind: 'auth', token: WS_TOKEN, role: 'a10s-storage' }));
+    ws.send(JSON.stringify({ kind: 'auth', token: A10S_TOKEN, role: 'a10s-storage' }));
   });
 
   ws.on('message', raw => {
