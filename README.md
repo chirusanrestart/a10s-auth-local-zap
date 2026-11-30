@@ -20,7 +20,7 @@ npm install
 cp .env.example .env
 ```
 
-Set the same strong `WS_TOKEN` on both processes.
+Set the same strong `A10S_TOKEN` on both processes. The A10s agent defaults to `wss://nina-bot.hostless.app/storage`; override `WS_URL` only if the public server address changes.
 
 ## Cloud server
 
@@ -39,7 +39,7 @@ Baileys starts only after the A10s agent authenticates and the initial snapshot 
 
 ## A10s
 
-Set `WS_URL` to the cloud server WebSocket URL, for example `wss://your-host.example/storage`.
+The default `WS_URL` is `wss://nina-bot.hostless.app/storage`. Set `A10S_TOKEN` to exactly the same secret configured on the cloud server.
 
 ```bash
 npm run a10s
@@ -55,6 +55,10 @@ The default local auth directory is `./auth-data`. Keep this directory private a
 - A key-store `set()` does not resolve before persistence is acknowledged.
 - The server's in-memory key map handles `get()` calls; normal reads do not cross the network.
 - A fresh cloud process must load one complete snapshot before starting Baileys. After startup, only deltas are transferred.
+
+## Browser login panel
+
+This repository's current server code only prints a QR code in the terminal. It does **not** yet contain the Nina Bot browser pairing/login page. Keep the existing Nina Bot login panel and its separate `PAIRING_ACCESS_TOKEN` when integrating this storage service; do not reuse `A10S_TOKEN` for browser login.
 
 ## Security
 
