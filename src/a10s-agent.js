@@ -1,7 +1,7 @@
 import 'dotenv/config';
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 
 const WS_URL = process.env.WS_URL;
@@ -36,7 +36,13 @@ function keyPath(type, id) {
 async function atomicWrite(filePath, content) {
   await mkdir(path.dirname(filePath), { recursive: true });
   const tempPath = `${filePath}.${randomUUID()}.tmp`;
-  await writeFile(tempPath, content, { encoding: 'utf8', mode: 0o600 });
+  const handle = await open(tempPath, 'w', 0o600);
+  try {
+    await handle.writeFile(content, 'utf8');
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
   await rename(tempPath, filePath);
 }
 
@@ -87,6 +93,7 @@ async function recoverJournal() {
 
 async function createSnapshot() {
   await writeQueue;
+  await recoverJournal();
   let creds = null;
   try {
     creds = await readFile(path.join(AUTH_DIR, 'creds.json'), 'utf8');
@@ -148,6 +155,7 @@ async function handleRequest(ws, message) {
       }
 
       await enqueueWrite(async () => {
+        await recoverJournal();
         const journal = JSON.stringify({
           batchId: payload.batchId,
           changes: payload.changes
