@@ -92,7 +92,6 @@ async function recoverJournal() {
 }
 
 async function createSnapshot() {
-  await writeQueue;
   await recoverJournal();
   let creds = null;
   try {
@@ -144,7 +143,7 @@ async function handleRequest(ws, message) {
 
   try {
     if (op === 'snapshot') {
-      const result = await createSnapshot();
+      const result = await enqueueWrite(() => createSnapshot());
       sendResponse(ws, id, true, result);
       return;
     }
