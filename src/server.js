@@ -95,7 +95,7 @@ async function requestAgent(op, payload = {}) {
       });
 
       if (!response.ok) {
-        throw new Error(response.error || `A10s operation failed: ${op}`);
+        throw new Error(`A10s operation failed: ${response.error || op}`);
       }
       return response.result;
     } catch (error) {
