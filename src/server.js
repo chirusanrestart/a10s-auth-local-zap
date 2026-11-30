@@ -8,12 +8,12 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { RemoteAuthStore } from './remote-auth-store.js';
 
 const PORT = Number(process.env.PORT || 8080);
-const WS_TOKEN = process.env.WS_TOKEN;
+const A10S_TOKEN = process.env.A10S_TOKEN;
 const WS_PATH = process.env.WS_PATH || '/storage';
 const AGENT_WAIT_TIMEOUT_MS = Number(process.env.AGENT_WAIT_TIMEOUT_MS || 0);
 
-if (!WS_TOKEN || WS_TOKEN.length < 24) {
-  throw new Error('Set WS_TOKEN to a random secret of at least 24 characters');
+if (!A10S_TOKEN || A10S_TOKEN.length < 24) {
+  throw new Error('Set A10S_TOKEN to a random secret of at least 24 characters');
 }
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
@@ -28,7 +28,7 @@ let saveAuthCreds = null;
 
 function tokenMatches(received) {
   if (typeof received !== 'string') return false;
-  const expected = Buffer.from(WS_TOKEN);
+  const expected = Buffer.from(A10S_TOKEN);
   const actual = Buffer.from(received);
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
