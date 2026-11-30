@@ -23,7 +23,8 @@ let activeAgent = null;
 let baileysStarted = false;
 let reconnectTimer = null;
 let currentSocket = null;
-let authStore = null;
+let authState = null;
+let saveAuthCreds = null;
 
 function tokenMatches(received) {
   if (typeof received !== 'string') return false;
@@ -207,9 +208,14 @@ async function connectBaileys() {
   if (currentSocket || reconnectTimer) return;
 
   try {
-    const { state, saveCreds } = await remoteStore.load();
+    if (!authState) {
+      const loaded = await remoteStore.load();
+      authState = loaded.state;
+      saveAuthCreds = loaded.saveCreds;
+    }
+
     const sock = makeWASocket({
-      auth: state,
+      auth: authState,
       logger,
       markOnlineOnConnect: false,
       syncFullHistory: false
@@ -218,7 +224,7 @@ async function connectBaileys() {
     currentSocket = sock;
 
     sock.ev.on('creds.update', () => {
-      void saveCreds().catch(error => {
+      void saveAuthCreds().catch(error => {
         logger.error({ error: error.message }, 'Failed to persist Baileys credentials');
       });
     });
