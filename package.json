@@ -1,0 +1,22 @@
+{
+  "name": "a10s-auth-local-zap",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Baileys remote auth storage with an A10s WebSocket persistence agent",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "a10s": "node src/a10s-agent.js",
+    "check": "node --check src/server.js && node --check src/a10s-agent.js && node --check src/remote-auth-store.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.0.0-rc13",
+    "dotenv": "^16.4.7",
+    "pino": "^9.6.0",
+    "qrcode-terminal": "^0.12.0",
+    "ws": "^8.18.3"
+  }
+}
