@@ -30,7 +30,9 @@ export class RemoteAuthStore {
         const result = {};
 
         for (const id of ids) {
-          let value = this.keyCache.get(mapKey(type, id));
+          let value = this.keyCache.has(mapKey(type, id))
+            ? this.keyCache.get(mapKey(type, id))
+            : null;
           if (type === 'app-state-sync-key' && value) {
             value = proto.Message.AppStateSyncKeyData.fromObject(value);
           }
