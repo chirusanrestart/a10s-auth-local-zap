@@ -1,0 +1,17 @@
+{
+  "name": "a10s-auth-local-zap",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A10s local persistence agent for Nina Bot authentication state",
+  "scripts": {
+    "start": "node a10s-agent.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "ws": "^8.18.3"
+  }
+}
