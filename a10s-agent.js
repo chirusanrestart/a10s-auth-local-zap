@@ -17,9 +17,27 @@ if (!WS_URL || !A10S_TOKEN) {
   process.exit(1);
 }
 
-const parsedUrl = new URL(WS_URL);
-if (parsedUrl.protocol !== "wss:" && parsedUrl.hostname !== "localhost" && parsedUrl.hostname !== "127.0.0.1") {
-  console.error("WS_URL precisa usar WSS, exceto em testes locais.");
+if (
+  !Number.isSafeInteger(MIN_RECONNECT_MS) ||
+  !Number.isSafeInteger(MAX_RECONNECT_MS) ||
+  MIN_RECONNECT_MS < 1 ||
+  MAX_RECONNECT_MS < MIN_RECONNECT_MS
+) {
+  console.error("Configuração inválida: os intervalos de reconexão devem ser inteiros positivos e o máximo deve ser maior ou igual ao mínimo.");
+  process.exit(1);
+}
+
+let parsedUrl;
+try {
+  parsedUrl = new URL(WS_URL);
+} catch {
+  console.error("WS_URL não é uma URL válida.");
+  process.exit(1);
+}
+
+const isLocalHost = ["localhost", "127.0.0.1", "::1"].includes(parsedUrl.hostname);
+if (parsedUrl.protocol !== "wss:" && !(parsedUrl.protocol === "ws:" && isLocalHost)) {
+  console.error("WS_URL precisa usar WSS, exceto WS em localhost.");
   process.exit(1);
 }
 
@@ -28,17 +46,69 @@ let revision = 0;
 let socket = null;
 let stopping = false;
 let reconnectDelay = MIN_RECONNECT_MS;
+let reconnectTimer = null;
 let writeQueue = Promise.resolve();
-let messageQueue = Promise.resolve();
 
 function log(message) {
   console.log(`[a10s-agent] ${message}`);
 }
 
-function send(message) {
-  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-  socket.send(JSON.stringify(message));
+function send(message, target = socket) {
+  if (!target || target.readyState !== WebSocket.OPEN) return false;
+  target.send(JSON.stringify(message));
   return true;
+}
+
+function isPlainObject(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function isSafeObjectKey(value) {
+  return typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 1024 &&
+    value !== "__proto__" &&
+    value !== "prototype" &&
+    value !== "constructor";
+}
+
+function validateState(parsed) {
+  if (!isPlainObject(parsed) || parsed.version !== 1) {
+    throw new Error("formato de armazenamento inválido");
+  }
+  if (parsed.creds !== null && parsed.creds !== undefined && !isPlainObject(parsed.creds)) {
+    throw new Error("formato de credenciais locais inválido");
+  }
+  if (!isPlainObject(parsed.keys)) {
+    throw new Error("formato de chaves locais inválido");
+  }
+
+  const keys = {};
+  for (const [type, entries] of Object.entries(parsed.keys)) {
+    if (!isSafeObjectKey(type) || !isPlainObject(entries)) {
+      throw new Error("grupo de chaves locais inválido");
+    }
+    const safeEntries = {};
+    for (const [id, value] of Object.entries(entries)) {
+      if (!isSafeObjectKey(id)) {
+        throw new Error("identificador de chave local inválido");
+      }
+      safeEntries[id] = value;
+    }
+    keys[type] = safeEntries;
+  }
+
+  const storedRevision = parsed.revision ?? 0;
+  if (!Number.isSafeInteger(storedRevision) || storedRevision < 0) {
+    throw new Error("revisão local inválida");
+  }
+
+  return {
+    state: { version: 1, creds: parsed.creds ?? null, keys },
+    revision: storedRevision
+  };
 }
 
 async function loadState() {
@@ -46,15 +116,9 @@ async function loadState() {
   try {
     const raw = await fs.readFile(STATE_FILE, "utf8");
     const parsed = JSON.parse(raw);
-    if (parsed?.version !== 1 || typeof parsed.keys !== "object" || parsed.keys === null || Array.isArray(parsed.keys)) {
-      throw new Error("formato de armazenamento inválido");
-    }
-    state = {
-      version: 1,
-      creds: parsed.creds ?? null,
-      keys: parsed.keys
-    };
-    revision = Number.isSafeInteger(parsed.revision) ? parsed.revision : 0;
+    const loaded = validateState(parsed);
+    state = loaded.state;
+    revision = loaded.revision;
     log("estado local carregado.");
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
@@ -68,6 +132,7 @@ async function persistState() {
   const tempFile = `${STATE_FILE}.tmp`;
   const payload = JSON.stringify({ ...state, revision }, null, 2);
   await fs.writeFile(tempFile, payload, { encoding: "utf8", mode: 0o600 });
+  await fs.chmod(tempFile, 0o600);
   await fs.rename(tempFile, STATE_FILE);
   await fs.chmod(STATE_FILE, 0o600);
 }
@@ -75,15 +140,6 @@ async function persistState() {
 function queuePersist() {
   writeQueue = writeQueue.catch(() => {}).then(persistState);
   return writeQueue;
-}
-
-function isSafeObjectKey(value) {
-  return typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= 1024 &&
-    value !== "__proto__" &&
-    value !== "prototype" &&
-    value !== "constructor";
 }
 
 function applyChanges(changes) {
@@ -94,12 +150,12 @@ function applyChanges(changes) {
   const next = structuredClone(state);
 
   for (const change of changes) {
-    if (!change || !["set", "delete"].includes(change.op)) {
+    if (!isPlainObject(change) || !["set", "delete"].includes(change.op)) {
       throw new Error("operação de alteração inválida");
     }
 
     if (change.scope === "creds") {
-      if (change.op !== "set" || !change.value || typeof change.value !== "object" || Array.isArray(change.value)) {
+      if (change.op !== "set" || !isPlainObject(change.value)) {
         throw new Error("alteração de credenciais inválida");
       }
       next.creds = change.value;
@@ -110,7 +166,7 @@ function applyChanges(changes) {
       throw new Error("identificador de chave inválido");
     }
 
-    if (!next.keys[change.type] || typeof next.keys[change.type] !== "object" || Array.isArray(next.keys[change.type])) {
+    if (!next.keys[change.type] || !isPlainObject(next.keys[change.type])) {
       next.keys[change.type] = {};
     }
 
@@ -128,12 +184,17 @@ function applyChanges(changes) {
   state = next;
 }
 
-async function handleMessage(raw) {
+async function handleMessage(raw, sourceSocket) {
+  if (sourceSocket !== socket || sourceSocket.readyState !== WebSocket.OPEN) return;
+
   if (Buffer.byteLength(raw) > MAX_MESSAGE_BYTES) {
     throw new Error("mensagem excedeu o limite permitido");
   }
 
   const message = JSON.parse(raw.toString());
+  if (!isPlainObject(message) || typeof message.type !== "string") {
+    throw new Error("formato de mensagem inválido");
+  }
 
   if (message.type === "auth:ok") {
     reconnectDelay = MIN_RECONNECT_MS;
@@ -142,26 +203,31 @@ async function handleMessage(raw) {
       type: "storage:snapshot",
       revision,
       state: structuredClone(state)
-    });
+    }, sourceSocket);
     return;
   }
 
   if (message.type === "auth:error") {
     log("servidor recusou a autenticação; verifique A10S_TOKEN.");
-    socket?.close(4003, "authentication failed");
+    sourceSocket.close(4003, "authentication failed");
     return;
   }
 
   if (message.type === "storage:ready") {
-    if (Number.isSafeInteger(message.revision)) revision = Math.max(revision, message.revision);
+    if (Number.isSafeInteger(message.revision) && message.revision >= 0) {
+      revision = Math.max(revision, message.revision);
+    }
     await queuePersist();
     log("sincronização inicial concluída.");
     return;
   }
 
   if (message.type === "storage:patch") {
-    if (typeof message.id !== "string" || message.id.length > 128) {
+    if (typeof message.id !== "string" || message.id.length === 0 || message.id.length > 128) {
       throw new Error("ID de sincronização inválido");
+    }
+    if (!Number.isSafeInteger(message.revision) || message.revision < 0) {
+      throw new Error("revisão de sincronização inválida");
     }
 
     const previousState = state;
@@ -169,7 +235,7 @@ async function handleMessage(raw) {
 
     try {
       applyChanges(message.changes);
-      if (Number.isSafeInteger(message.revision)) revision = Math.max(revision, message.revision);
+      revision = Math.max(revision, message.revision);
       await queuePersist();
     } catch (error) {
       state = previousState;
@@ -181,7 +247,7 @@ async function handleMessage(raw) {
       type: "storage:ack",
       id: message.id,
       revision
-    });
+    }, sourceSocket);
     return;
   }
 
@@ -190,12 +256,12 @@ async function handleMessage(raw) {
       type: "storage:snapshot",
       revision,
       state: structuredClone(state)
-    });
+    }, sourceSocket);
     return;
   }
 
   if (message.type === "server:ping") {
-    send({ type: "agent:pong", at: Date.now() });
+    send({ type: "agent:pong", at: Date.now() }, sourceSocket);
     return;
   }
 
@@ -203,39 +269,49 @@ async function handleMessage(raw) {
 }
 
 function connect() {
-  if (stopping) return;
+  if (stopping || socket) return;
 
   log("conectando ao servidor da Nina...");
-  socket = new WebSocket(WS_URL, {
+  const currentSocket = new WebSocket(WS_URL, {
     maxPayload: MAX_MESSAGE_BYTES,
     handshakeTimeout: 15000
   });
+  socket = currentSocket;
 
-  socket.on("open", () => {
+  let messageQueue = Promise.resolve();
+
+  currentSocket.on("open", () => {
+    if (currentSocket !== socket || stopping) return;
     log("WebSocket conectado; autenticando.");
-    send({ type: "auth", token: A10S_TOKEN, client: "a10s-auth-local-zap", protocol: 1 });
+    send({ type: "auth", token: A10S_TOKEN, client: "a10s-auth-local-zap", protocol: 1 }, currentSocket);
   });
 
-  socket.on("message", (raw) => {
-    messageQueue = messageQueue.then(() => handleMessage(raw)).catch((error) => {
+  currentSocket.on("message", (raw) => {
+    messageQueue = messageQueue.then(() => handleMessage(raw, currentSocket)).catch((error) => {
       log(`mensagem rejeitada: ${error.message}`);
-      socket?.close(4002, "invalid message");
+      if (currentSocket === socket && currentSocket.readyState === WebSocket.OPEN) {
+        currentSocket.close(4002, "invalid message");
+      }
     });
   });
 
-  socket.on("error", (error) => {
+  currentSocket.on("error", (error) => {
     log(`WebSocket: ${error.message}`);
   });
 
-  socket.on("close", (code) => {
-    log(`conexão encerrada (código ${code}).`);
+  currentSocket.on("close", (code) => {
+    if (currentSocket !== socket) return;
     socket = null;
-    if (stopping) return;
+    log(`conexão encerrada (código ${code}).`);
+    if (stopping || reconnectTimer) return;
 
     const delay = reconnectDelay;
     reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_MS);
     log(`nova tentativa em ${delay} ms.`);
-    sleep(delay).then(() => connect());
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connect();
+    }, delay);
   });
 }
 
@@ -243,12 +319,19 @@ async function shutdown(signal) {
   if (stopping) return;
   stopping = true;
   log(`recebido ${signal}; salvando estado local.`);
+
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+
   try {
     await queuePersist();
   } catch (error) {
     console.error("Falha ao salvar estado:", error);
     process.exitCode = 1;
   }
+
   socket?.close(1000, "agent shutdown");
   setTimeout(() => process.exit(), 250).unref();
 }
