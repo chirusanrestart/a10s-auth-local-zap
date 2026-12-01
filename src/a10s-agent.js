@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, rename, unlink, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
@@ -145,6 +145,15 @@ async function handleRequest(ws, message) {
     if (op === 'snapshot') {
       const result = await enqueueWrite(() => createSnapshot());
       sendResponse(ws, id, true, result);
+      return;
+    }
+
+    if (op === 'reset') {
+      await enqueueWrite(async () => {
+        await rm(AUTH_DIR, { recursive: true, force: true });
+        await mkdir(AUTH_DIR, { recursive: true });
+      });
+      sendResponse(ws, id, true, { reset: true });
       return;
     }
 
