@@ -29,6 +29,7 @@ let socket = null;
 let stopping = false;
 let reconnectDelay = MIN_RECONNECT_MS;
 let writeQueue = Promise.resolve();
+let messageQueue = Promise.resolve();
 
 function log(message) {
   console.log(`[a10s-agent] ${message}`);
@@ -45,7 +46,7 @@ async function loadState() {
   try {
     const raw = await fs.readFile(STATE_FILE, "utf8");
     const parsed = JSON.parse(raw);
-    if (parsed?.version !== 1 || typeof parsed.keys !== "object" || parsed.keys === null) {
+    if (parsed?.version !== 1 || typeof parsed.keys !== "object" || parsed.keys === null || Array.isArray(parsed.keys)) {
       throw new Error("formato de armazenamento inválido");
     }
     state = {
@@ -72,7 +73,7 @@ async function persistState() {
 }
 
 function queuePersist() {
-  writeQueue = writeQueue.then(persistState);
+  writeQueue = writeQueue.catch(() => {}).then(persistState);
   return writeQueue;
 }
 
@@ -216,7 +217,7 @@ function connect() {
   });
 
   socket.on("message", (raw) => {
-    handleMessage(raw).catch((error) => {
+    messageQueue = messageQueue.then(() => handleMessage(raw)).catch((error) => {
       log(`mensagem rejeitada: ${error.message}`);
       socket?.close(4002, "invalid message");
     });
