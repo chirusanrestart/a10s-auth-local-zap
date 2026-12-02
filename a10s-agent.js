@@ -285,24 +285,6 @@ async function startLocalBaileys() {
   });
   localSocket = currentSocket;
 
-  // Aguarda a conexão inicial e registra os eventos antes de solicitar o código.
-  const pairingRequestTimer = setTimeout(() => {
-    if (currentSocket !== localSocket || stopping || handingOff) return;
-    void currentSocket.requestPairingCode(pairingPhoneNumber)
-      .then((pairingCode) => {
-        if (currentSocket !== localSocket || stopping || handingOff) return;
-        console.log("\n========================================");
-        console.log("[a10s-agent] CÓDIGO DE PAREAMENTO: " + pairingCode);
-        console.log("Digite esse código em WhatsApp > Aparelhos conectados > Conectar com número de telefone.");
-        console.log("========================================\n");
-      })
-      .catch((error) => {
-        if (currentSocket !== localSocket || stopping) return;
-        console.error("[a10s-agent] Não foi possível gerar o código de pareamento:", error.message);
-      });
-  }, 5000);
-  pairingRequestTimer.unref?.();
-
   currentSocket.ev.on("creds.update", (update) => {
     Object.assign(creds, update);
     state.creds = encode(creds);
@@ -359,6 +341,24 @@ async function startLocalBaileys() {
       scheduleLocalReconnect();
     }
   });
+
+  // Aguarda a conexão inicial e registra os eventos antes de solicitar o código.
+  const pairingRequestTimer = setTimeout(() => {
+    if (currentSocket !== localSocket || stopping || handingOff) return;
+    void currentSocket.requestPairingCode(pairingPhoneNumber)
+      .then((pairingCode) => {
+        if (currentSocket !== localSocket || stopping || handingOff) return;
+        console.log("\n========================================");
+        console.log("[a10s-agent] CÓDIGO DE PAREAMENTO: " + pairingCode);
+        console.log("Digite esse código em WhatsApp > Aparelhos conectados > Conectar com número de telefone.");
+        console.log("========================================\n");
+      })
+      .catch((error) => {
+        if (currentSocket !== localSocket || stopping) return;
+        console.error("[a10s-agent] Não foi possível gerar o código de pareamento:", error.message);
+      });
+  }, 5000);
+  pairingRequestTimer.unref?.();
 }
 
 function connect() {
