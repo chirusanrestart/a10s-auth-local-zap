@@ -1,7 +1,6 @@
 import "dotenv/config";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 import makeWASocket, { Browsers, BufferJSON, initAuthCreds, proto } from "@whiskeysockets/baileys";
 import qrcode from "qrcode-terminal";
@@ -209,7 +208,7 @@ function applyChanges(changes) {
   state = next;
 }
 
-function createLocalKeyStore(creds) {
+function createLocalKeyStore() {
   return {
     get: async (type, ids) => {
       const result = {};
@@ -255,7 +254,7 @@ function startLocalBaileys() {
   if (stopping || handingOff || localSocket) return;
 
   const creds = decode(state.creds);
-  const keys = createLocalKeyStore(creds);
+  const keys = createLocalKeyStore();
   localLogger ||= pino({ level: process.env.LOG_LEVEL || "silent" });
 
   log("iniciando Baileys local no A10s para criar/vincular a sessão.");
@@ -291,6 +290,12 @@ function startLocalBaileys() {
 
     if (connection === "open") {
       log("WhatsApp conectado no A10s; salvando a sessão antes da transferência.");
+      state.creds = encode(creds);
+      if (creds.registered !== true) {
+        log("a conexão abriu, mas o Baileys ainda não marcou as credenciais como registradas; transferência cancelada.");
+        currentSocket.end(new Error("credenciais ainda não registradas"));
+        return;
+      }
       handingOff = true;
       try {
         await queuePersist();
