@@ -7,6 +7,8 @@ Agente local do A10s responsável exclusivamente por manter uma cópia persisten
 - Não executa comandos.
 - Inicia uma conexão WebSocket de saída para o Hostless.
 - Persiste o estado local em `data/auth-state.json`, no armazenamento do Termux.
+- Na primeira inicialização com o estado vazio, importa `creds.json` e os arquivos de keys de `data/auth/` para `data/auth-state.json`.
+- A importação não apaga nem modifica a pasta original `data/auth/`; um estado local já preenchido não é sobrescrito.
 
 ## Instalação no A10s
 
@@ -49,7 +51,10 @@ O token é enviado somente pelo WebSocket WSS e nunca é gravado no arquivo de e
 
 ```text
 data/
-└── auth-state.json
+├── auth/                 # sessão Baileys original, importada sem alteração
+│   ├── creds.json
+│   └── <tipo>-<id>.json
+└── auth-state.json        # estado usado na sincronização
 ```
 
 Formato lógico:
