@@ -511,7 +511,7 @@ async function askPairingPhoneNumber() {
   try {
     while (true) {
       const answer = (await rl.question("Digite o número do WhatsApp com código do país (somente números): ")).trim();
-      const digits = answer.replace(/\\D/g, "");
+      const digits = answer.replace(/\D/g, "");
       if (digits.length >= 8 && digits.length <= 15) {
         pairingPhoneNumber = digits;
         return;
