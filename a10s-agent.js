@@ -273,10 +273,10 @@ function startLocalBaileys() {
   void currentSocket.requestPairingCode(pairingPhoneNumber)
     .then((pairingCode) => {
       if (currentSocket !== localSocket || stopping || handingOff) return;
-      console.log("\\n========================================");
+      console.log("\n========================================");
       console.log("[a10s-agent] CÓDIGO DE PAREAMENTO: " + pairingCode);
       console.log("Digite esse código em WhatsApp > Aparelhos conectados > Conectar com número de telefone.");
-      console.log("========================================\\n");
+      console.log("========================================\n");
     })
     .catch((error) => {
       if (currentSocket !== localSocket || stopping) return;
