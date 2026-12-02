@@ -2,13 +2,13 @@
 
 Agente local do A10s responsável por criar a sessão WhatsApp com Baileys, manter uma cópia persistente das credenciais e keys e sincronizá-las com a Nina Bot no Hostless.
 
-- O primeiro pareamento acontece no próprio A10s, pelo QR Code exibido no terminal.
-- O Baileys local é encerrado depois que o WhatsApp conecta.
-- Só depois do encerramento local o agente conecta ao Hostless e envia o snapshot completo.
+- O primeiro pareamento acontece no próprio A10s por **código numérico**, sem QR Code.
+- O agente solicita o número do WhatsApp no terminal do Termux.
+- O código numérico é exibido no próprio terminal para ser digitado no WhatsApp.
+- Depois que o pareamento termina, o Baileys local é encerrado e o agente transfere o snapshot para o Hostless.
 - O Hostless assume a sessão e mantém a conexão WhatsApp ativa.
 - Alterações de credenciais e keys feitas no Hostless são sincronizadas de volta para o A10s.
 - O estado persistente fica em `data/auth-state.json`.
-- O agente não importa mais uma sessão antiga de `data/auth/`; uma sessão nova é inicializada quando não há credenciais no estado local.
 
 ## Instalação no A10s
 
@@ -28,19 +28,19 @@ Configure `WS_URL=wss://nina-bot.hostless.app/a10s` e o mesmo `A10S_TOKEN` confi
 ## Primeiro pareamento
 
 1. Inicie o agente com `npm start`.
-2. O Baileys será iniciado localmente no A10s.
-3. Escaneie o QR Code exibido no terminal usando WhatsApp > Aparelhos conectados.
-4. Aguarde a mensagem informando que o WhatsApp conectou e que a sessão local foi encerrada.
-5. O agente então conecta ao Hostless, envia `creds` e `keys`, e aguarda a confirmação `storage:ready`.
-6. Depois da sincronização, o Hostless assume a conexão WhatsApp.
+2. Quando solicitado, digite o número do WhatsApp com código do país, somente números. Exemplo de formato: `55DDDNUMERO`.
+3. O agente solicita ao Baileys um código numérico e o exibe no terminal.
+4. No celular, abra WhatsApp > Aparelhos conectados > Conectar com número de telefone e informe o código.
+5. Aguarde a mensagem de conexão e transferência da sessão.
+6. O agente conecta ao Hostless, envia `creds` e `keys`, e aguarda `storage:ready`.
 
-Não inicie manualmente outro Baileys usando a mesma sessão durante a transferência. O agente encerra a conexão local antes de entregar o snapshot ao Hostless.
+O número é lido localmente pelo Termux e não é enviado ao Hostless pelo agente.
 
 ## Reinicializações
 
-Se `auth-state.json` já tiver `creds.registered: true`, o agente não solicita outro QR. Ele envia a sessão existente diretamente ao Hostless.
+Se `auth-state.json` já tiver `creds.registered: true`, o agente não solicita outro número nem novo código. Ele envia a sessão existente diretamente ao Hostless.
 
-Se o pareamento ainda não foi concluído, o agente retoma o Baileys local usando as credenciais salvas e exibe o QR atualizado quando necessário.
+Se o pareamento não tiver sido concluído, o agente solicita novamente o número e gera um novo código.
 
 ## Armazenamento local
 
@@ -49,13 +49,7 @@ data/
 └── auth-state.json
 ```
 
-O estado contém:
-
-- `creds`: credenciais Baileys serializadas com `BufferJSON`.
-- `keys`: grupos de keys Baileys serializados com `BufferJSON`.
-- `revision`: revisão usada pelo protocolo de sincronização.
-
-As gravações são serializadas e atômicas, usando arquivo temporário e rename. O arquivo recebe permissão restrita `0600`.
+O estado contém `creds`, `keys` e `revision`. As gravações são serializadas e atômicas, usando arquivo temporário e rename. O arquivo recebe permissão restrita `0600`.
 
 ## Sincronização
 
