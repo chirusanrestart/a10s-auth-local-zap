@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import WebSocket from "ws";
 import makeWASocket, { Browsers, BufferJSON, initAuthCreds, proto } from "@whiskeysockets/baileys";
-import qrcode from "qrcode-terminal";
+import { createInterface } from "node:readline/promises";
 import pino from "pino";
 
 const WS_URL = process.env.WS_URL;
@@ -55,6 +55,7 @@ let reconnectTimer = null;
 let localReconnectTimer = null;
 let writeQueue = Promise.resolve();
 let localLogger = null;
+let pairingPhoneNumber = null;
 
 function log(message) {
   console.log("[a10s-agent] " + message);
@@ -258,8 +259,6 @@ function startLocalBaileys() {
   localLogger ||= pino({ level: process.env.LOG_LEVEL || "silent" });
 
   log("iniciando Baileys local no A10s para criar/vincular a sessão.");
-  log("escaneie o QR Code abaixo com o WhatsApp em Aparelhos conectados.");
-
   const currentSocket = makeWASocket({
     auth: { creds, keys },
     version: BAILEYS_VERSION,
@@ -270,6 +269,19 @@ function startLocalBaileys() {
     markOnlineOnConnect: false
   });
   localSocket = currentSocket;
+
+  void currentSocket.requestPairingCode(pairingPhoneNumber)
+    .then((pairingCode) => {
+      if (currentSocket !== localSocket || stopping || handingOff) return;
+      console.log("\\n========================================");
+      console.log("[a10s-agent] CÓDIGO DE PAREAMENTO: " + pairingCode);
+      console.log("Digite esse código em WhatsApp > Aparelhos conectados > Conectar com número de telefone.");
+      console.log("========================================\\n");
+    })
+    .catch((error) => {
+      if (currentSocket !== localSocket || stopping) return;
+      console.error("[a10s-agent] Não foi possível gerar o código de pareamento:", error.message);
+    });
 
   currentSocket.ev.on("creds.update", (update) => {
     Object.assign(creds, update);
@@ -282,10 +294,9 @@ function startLocalBaileys() {
   currentSocket.ev.on("connection.update", async ({ connection, qr, lastDisconnect }) => {
     if (currentSocket !== localSocket) return;
 
+    // O pareamento é exclusivamente por código numérico solicitado no terminal.
     if (qr) {
-      console.log("\n[a10s-agent] QR Code de pareamento:\n");
-      qrcode.generate(qr, { small: true });
-      console.log("\n[a10s-agent] O QR pode mudar. Use o código mais recente.\n");
+      log("evento de QR ignorado; use o código numérico exibido no terminal.");
     }
 
     if (connection === "open") {
@@ -495,11 +506,29 @@ async function shutdown(signal) {
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 
+async function askPairingPhoneNumber() {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    while (true) {
+      const answer = (await rl.question("Digite o número do WhatsApp com código do país (somente números): ")).trim();
+      const digits = answer.replace(/\\D/g, "");
+      if (digits.length >= 8 && digits.length <= 15) {
+        pairingPhoneNumber = digits;
+        return;
+      }
+      console.log("Número inválido. Informe de 8 a 15 dígitos, incluindo o código do país.");
+    }
+  } finally {
+    rl.close();
+  }
+}
+
 await loadState();
 
 if (state.creds.registered === true) {
-  log("sessão já registrada encontrada; não será solicitado novo QR.");
+  log("sessão já registrada encontrada; não será solicitado novo pareamento.");
   connect();
 } else {
+  await askPairingPhoneNumber();
   startLocalBaileys();
 }
