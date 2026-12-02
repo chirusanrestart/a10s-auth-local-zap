@@ -3,15 +3,18 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
+import makeWASocket, { Browsers, BufferJSON, initAuthCreds, proto } from "@whiskeysockets/baileys";
+import qrcode from "qrcode-terminal";
+import pino from "pino";
 
 const WS_URL = process.env.WS_URL;
 const A10S_TOKEN = process.env.A10S_TOKEN;
 const DATA_DIR = path.resolve(process.env.DATA_DIR || "./data");
 const STATE_FILE = path.join(DATA_DIR, "auth-state.json");
-const AUTH_DIR = path.join(DATA_DIR, "auth");
 const MIN_RECONNECT_MS = Number(process.env.RECONNECT_MIN_MS || 1000);
 const MAX_RECONNECT_MS = Number(process.env.RECONNECT_MAX_MS || 30000);
 const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
+const BAILEYS_VERSION = [2, 3000, 1056670190];
 
 if (!WS_URL || !A10S_TOKEN) {
   console.error("Configuração ausente: defina WS_URL e A10S_TOKEN no .env.");
@@ -45,13 +48,17 @@ if (parsedUrl.protocol !== "wss:" && !(parsedUrl.protocol === "ws:" && isLocalHo
 let state = { version: 1, creds: null, keys: {} };
 let revision = 0;
 let socket = null;
+let localSocket = null;
 let stopping = false;
+let handingOff = false;
 let reconnectDelay = MIN_RECONNECT_MS;
 let reconnectTimer = null;
+let localReconnectTimer = null;
 let writeQueue = Promise.resolve();
+let localLogger = null;
 
 function log(message) {
-  console.log(`[a10s-agent] ${message}`);
+  console.log("[a10s-agent] " + message);
 }
 
 function send(message, target = socket) {
@@ -73,6 +80,14 @@ function isSafeObjectKey(value) {
     value !== "__proto__" &&
     value !== "prototype" &&
     value !== "constructor";
+}
+
+function encode(value) {
+  return JSON.parse(JSON.stringify(value, BufferJSON.replacer));
+}
+
+function decode(value) {
+  return JSON.parse(JSON.stringify(value), BufferJSON.reviver);
 }
 
 function validateState(parsed) {
@@ -112,64 +127,8 @@ function validateState(parsed) {
   };
 }
 
-
-const AUTH_KEY_TYPES = [
-  "app-state-sync-version",
-  "sender-key-memory",
-  "app-state-sync-key",
-  "sender-key",
-  "pre-key",
-  "session",
-  "lid-mapping",
-  "device-list",
-  "tctoken",
-  "identity-key"
-];
-
-async function importBaileysAuth() {
-  let entries;
-  try {
-    entries = await fs.readdir(AUTH_DIR, { withFileTypes: true });
-  } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  }
-
-  const credsPath = path.join(AUTH_DIR, "creds.json");
-  let creds;
-  try {
-    creds = JSON.parse(await fs.readFile(credsPath, "utf8"));
-  } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw new Error(`não foi possível ler ${credsPath}: ${error.message}`);
-  }
-
-  if (!isPlainObject(creds)) {
-    throw new Error("creds.json da sessão Baileys possui formato inválido");
-  }
-
-  const keys = {};
-  for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name === "creds.json") continue;
-
-    const filename = entry.name;
-    const type = AUTH_KEY_TYPES.find((candidate) => filename.startsWith(`${candidate}-`));
-    if (!type) continue;
-
-    const id = filename.slice(type.length + 1, -5);
-    if (!isSafeObjectKey(id)) continue;
-
-    const value = JSON.parse(await fs.readFile(path.join(AUTH_DIR, filename), "utf8"));
-    if (!keys[type]) keys[type] = {};
-    keys[type][id] = value;
-  }
-
-  return { version: 1, creds, keys };
-}
-
 async function loadState() {
   await fs.mkdir(DATA_DIR, { recursive: true });
-  let stateFileCreated = false;
 
   try {
     const raw = await fs.readFile(STATE_FILE, "utf8");
@@ -177,32 +136,25 @@ async function loadState() {
     const loaded = validateState(parsed);
     state = loaded.state;
     revision = loaded.revision;
+    log("estado local carregado.");
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     state = { version: 1, creds: null, keys: {} };
     revision = 0;
-    stateFileCreated = true;
+    log("nenhuma sessão local encontrada; uma sessão nova será criada no A10s.");
   }
 
-  const isEmptyState = state.creds === null && Object.keys(state.keys).length === 0;
-  if (isEmptyState) {
-    const imported = await importBaileysAuth();
-    if (imported) {
-      state = imported;
-      revision = 0;
-      await persistState();
-      log("sessão Baileys importada de data/auth para auth-state.json.");
-      return;
-    }
+  if (!state.creds) {
+    state = { version: 1, creds: encode(initAuthCreds()), keys: {} };
+    revision = 0;
+    await persistState();
+    log("credenciais novas inicializadas localmente.");
   }
-
-  if (stateFileCreated) await persistState();
-  log("estado local carregado.");
 }
 
 async function persistState() {
   await fs.mkdir(DATA_DIR, { recursive: true });
-  const tempFile = `${STATE_FILE}.tmp`;
+  const tempFile = STATE_FILE + ".tmp";
   const payload = JSON.stringify({ ...state, revision }, null, 2);
   await fs.writeFile(tempFile, payload, { encoding: "utf8", mode: 0o600 });
   await fs.chmod(tempFile, 0o600);
@@ -257,6 +209,174 @@ function applyChanges(changes) {
   state = next;
 }
 
+function createLocalKeyStore(creds) {
+  return {
+    get: async (type, ids) => {
+      const result = {};
+      for (const id of ids) {
+        let value = state.keys[type]?.[id];
+        if (value !== undefined) value = decode(value);
+        if (type === "app-state-sync-key" && value) {
+          value = proto.Message.AppStateSyncKeyData.create(value);
+        }
+        result[id] = value;
+      }
+      return result;
+    },
+    set: async (data) => {
+      const next = structuredClone(state);
+      for (const [type, entries] of Object.entries(data || {})) {
+        if (!next.keys[type]) next.keys[type] = {};
+        for (const [id, value] of Object.entries(entries || {})) {
+          if (value == null) {
+            delete next.keys[type][id];
+          } else {
+            next.keys[type][id] = encode(value);
+          }
+        }
+        if (Object.keys(next.keys[type]).length === 0) delete next.keys[type];
+      }
+      state = next;
+      await queuePersist();
+    }
+  };
+}
+
+function scheduleLocalReconnect() {
+  if (stopping || handingOff || localReconnectTimer) return;
+  localReconnectTimer = setTimeout(() => {
+    localReconnectTimer = null;
+    startLocalBaileys();
+  }, 3000);
+  localReconnectTimer.unref?.();
+}
+
+function startLocalBaileys() {
+  if (stopping || handingOff || localSocket) return;
+
+  const creds = decode(state.creds);
+  const keys = createLocalKeyStore(creds);
+  localLogger ||= pino({ level: process.env.LOG_LEVEL || "silent" });
+
+  log("iniciando Baileys local no A10s para criar/vincular a sessão.");
+  log("escaneie o QR Code abaixo com o WhatsApp em Aparelhos conectados.");
+
+  const currentSocket = makeWASocket({
+    auth: { creds, keys },
+    version: BAILEYS_VERSION,
+    logger: localLogger,
+    browser: Browsers.ubuntu("Chrome"),
+    printQRInTerminal: false,
+    syncFullHistory: false,
+    markOnlineOnConnect: false
+  });
+  localSocket = currentSocket;
+
+  currentSocket.ev.on("creds.update", (update) => {
+    Object.assign(creds, update);
+    state.creds = encode(creds);
+    void queuePersist().catch((error) => {
+      console.error("[a10s-agent] falha ao salvar credenciais locais:", error.message);
+    });
+  });
+
+  currentSocket.ev.on("connection.update", async ({ connection, qr, lastDisconnect }) => {
+    if (currentSocket !== localSocket) return;
+
+    if (qr) {
+      console.log("\n[a10s-agent] QR Code de pareamento:\n");
+      qrcode.generate(qr, { small: true });
+      console.log("\n[a10s-agent] O QR pode mudar. Use o código mais recente.\n");
+    }
+
+    if (connection === "open") {
+      log("WhatsApp conectado no A10s; salvando a sessão antes da transferência.");
+      handingOff = true;
+      try {
+        await queuePersist();
+        currentSocket.end(new Error("handoff para Hostless"));
+      } catch (error) {
+        handingOff = false;
+        console.error("[a10s-agent] falha ao persistir a sessão:", error.message);
+        currentSocket.end(error);
+      }
+      return;
+    }
+
+    if (connection === "close") {
+      const statusCode = lastDisconnect?.error?.output?.statusCode;
+      const reason = lastDisconnect?.error?.message || "motivo não informado";
+      if (currentSocket === localSocket) localSocket = null;
+
+      if (handingOff) {
+        log("Baileys local encerrado; transferindo a sessão para o Hostless.");
+        handingOff = false;
+        connect();
+        return;
+      }
+
+      log("conexão Baileys local encerrada. Código: " + (statusCode ?? "desconhecido") + ". Motivo: " + reason);
+      if (statusCode === 401) {
+        log("a sessão local foi recusada. Não será enviada ao Hostless; confira o pareamento.");
+        return;
+      }
+      scheduleLocalReconnect();
+    }
+  });
+}
+
+function connect() {
+  if (stopping || socket) return;
+
+  if (!state.creds || state.creds.registered !== true) {
+    log("aguardando o pareamento local no A10s; Hostless ainda não será conectado.");
+    return;
+  }
+
+  log("conectando ao servidor da Nina...");
+  const currentSocket = new WebSocket(WS_URL, {
+    maxPayload: MAX_MESSAGE_BYTES,
+    handshakeTimeout: 15000
+  });
+  socket = currentSocket;
+
+  let messageQueue = Promise.resolve();
+
+  currentSocket.on("open", () => {
+    if (currentSocket !== socket || stopping) return;
+    log("WebSocket conectado; autenticando.");
+    send({ type: "auth", token: A10S_TOKEN, client: "a10s-auth-local-zap", protocol: 1 }, currentSocket);
+  });
+
+  currentSocket.on("message", (raw) => {
+    messageQueue = messageQueue.then(() => handleMessage(raw, currentSocket)).catch((error) => {
+      log("mensagem rejeitada: " + error.message);
+      if (currentSocket === socket && currentSocket.readyState === WebSocket.OPEN) {
+        currentSocket.close(4002, "invalid message");
+      }
+    });
+  });
+
+  currentSocket.on("error", (error) => {
+    log("WebSocket: " + error.message);
+  });
+
+  currentSocket.on("close", (code) => {
+    if (currentSocket !== socket) return;
+    socket = null;
+    log("conexão encerrada (código " + code + ").");
+    if (stopping || reconnectTimer) return;
+
+    const delay = reconnectDelay;
+    reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_MS);
+    log("nova tentativa em " + delay + " ms.");
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connect();
+    }, delay);
+  });
+}
+
 async function handleMessage(raw, sourceSocket) {
   if (sourceSocket !== socket || sourceSocket.readyState !== WebSocket.OPEN) return;
 
@@ -291,7 +411,7 @@ async function handleMessage(raw, sourceSocket) {
       revision = Math.max(revision, message.revision);
     }
     await queuePersist();
-    log("sincronização inicial concluída.");
+    log("sincronização inicial concluída; Hostless assumiu a sessão.");
     return;
   }
 
@@ -338,64 +458,21 @@ async function handleMessage(raw, sourceSocket) {
     return;
   }
 
-  log(`mensagem ignorada: ${String(message.type || "sem tipo")}`);
-}
-
-function connect() {
-  if (stopping || socket) return;
-
-  log("conectando ao servidor da Nina...");
-  const currentSocket = new WebSocket(WS_URL, {
-    maxPayload: MAX_MESSAGE_BYTES,
-    handshakeTimeout: 15000
-  });
-  socket = currentSocket;
-
-  let messageQueue = Promise.resolve();
-
-  currentSocket.on("open", () => {
-    if (currentSocket !== socket || stopping) return;
-    log("WebSocket conectado; autenticando.");
-    send({ type: "auth", token: A10S_TOKEN, client: "a10s-auth-local-zap", protocol: 1 }, currentSocket);
-  });
-
-  currentSocket.on("message", (raw) => {
-    messageQueue = messageQueue.then(() => handleMessage(raw, currentSocket)).catch((error) => {
-      log(`mensagem rejeitada: ${error.message}`);
-      if (currentSocket === socket && currentSocket.readyState === WebSocket.OPEN) {
-        currentSocket.close(4002, "invalid message");
-      }
-    });
-  });
-
-  currentSocket.on("error", (error) => {
-    log(`WebSocket: ${error.message}`);
-  });
-
-  currentSocket.on("close", (code) => {
-    if (currentSocket !== socket) return;
-    socket = null;
-    log(`conexão encerrada (código ${code}).`);
-    if (stopping || reconnectTimer) return;
-
-    const delay = reconnectDelay;
-    reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_MS);
-    log(`nova tentativa em ${delay} ms.`);
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      connect();
-    }, delay);
-  });
+  log("mensagem ignorada: " + String(message.type || "sem tipo"));
 }
 
 async function shutdown(signal) {
   if (stopping) return;
   stopping = true;
-  log(`recebido ${signal}; salvando estado local.`);
+  log("recebido " + signal + "; salvando estado local.");
 
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
+  }
+  if (localReconnectTimer) {
+    clearTimeout(localReconnectTimer);
+    localReconnectTimer = null;
   }
 
   try {
@@ -405,12 +482,19 @@ async function shutdown(signal) {
     process.exitCode = 1;
   }
 
+  localSocket?.end(new Error("agent shutdown"));
   socket?.close(1000, "agent shutdown");
-  setTimeout(() => process.exit(), 250).unref();
+  setTimeout(() => process.exit(), 500).unref();
 }
 
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 
 await loadState();
-connect();
+
+if (state.creds.registered === true) {
+  log("sessão já registrada encontrada; não será solicitado novo QR.");
+  connect();
+} else {
+  startLocalBaileys();
+}
