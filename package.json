@@ -3,15 +3,19 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "A10s local persistence agent for Nina Bot authentication state",
+  "description": "A10s local Baileys pairing and persistent authentication agent for Nina Bot",
   "scripts": {
-    "start": "node a10s-agent.js"
+    "start": "node a10s-agent.js",
+    "check": "node --check a10s-agent.js"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
+    "@whiskeysockets/baileys": "7.0.0-rc14",
     "dotenv": "^16.4.7",
+    "pino": "^9.6.0",
+    "qrcode-terminal": "^0.12.0",
     "ws": "^8.18.3"
   }
 }
