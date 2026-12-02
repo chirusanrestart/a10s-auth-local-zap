@@ -8,6 +8,7 @@ const WS_URL = process.env.WS_URL;
 const A10S_TOKEN = process.env.A10S_TOKEN;
 const DATA_DIR = path.resolve(process.env.DATA_DIR || "./data");
 const STATE_FILE = path.join(DATA_DIR, "auth-state.json");
+const AUTH_DIR = path.join(DATA_DIR, "auth");
 const MIN_RECONNECT_MS = Number(process.env.RECONNECT_MIN_MS || 1000);
 const MAX_RECONNECT_MS = Number(process.env.RECONNECT_MAX_MS || 30000);
 const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
@@ -111,20 +112,92 @@ function validateState(parsed) {
   };
 }
 
+
+const AUTH_KEY_TYPES = [
+  "app-state-sync-version",
+  "sender-key-memory",
+  "app-state-sync-key",
+  "sender-key",
+  "pre-key",
+  "session",
+  "lid-mapping",
+  "device-list",
+  "tctoken",
+  "identity-key"
+];
+
+async function importBaileysAuth() {
+  let entries;
+  try {
+    entries = await fs.readdir(AUTH_DIR, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+
+  const credsPath = path.join(AUTH_DIR, "creds.json");
+  let creds;
+  try {
+    creds = JSON.parse(await fs.readFile(credsPath, "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw new Error(`não foi possível ler ${credsPath}: ${error.message}`);
+  }
+
+  if (!isPlainObject(creds)) {
+    throw new Error("creds.json da sessão Baileys possui formato inválido");
+  }
+
+  const keys = {};
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name === "creds.json") continue;
+
+    const filename = entry.name;
+    const type = AUTH_KEY_TYPES.find((candidate) => filename.startsWith(`${candidate}-`));
+    if (!type) continue;
+
+    const id = filename.slice(type.length + 1, -5);
+    if (!isSafeObjectKey(id)) continue;
+
+    const value = JSON.parse(await fs.readFile(path.join(AUTH_DIR, filename), "utf8"));
+    if (!keys[type]) keys[type] = {};
+    keys[type][id] = value;
+  }
+
+  return { version: 1, creds, keys };
+}
+
 async function loadState() {
   await fs.mkdir(DATA_DIR, { recursive: true });
+  let stateFileCreated = false;
+
   try {
     const raw = await fs.readFile(STATE_FILE, "utf8");
     const parsed = JSON.parse(raw);
     const loaded = validateState(parsed);
     state = loaded.state;
     revision = loaded.revision;
-    log("estado local carregado.");
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
-    await persistState();
-    log("armazenamento inicial criado.");
+    state = { version: 1, creds: null, keys: {} };
+    revision = 0;
+    stateFileCreated = true;
   }
+
+  const isEmptyState = state.creds === null && Object.keys(state.keys).length === 0;
+  if (isEmptyState) {
+    const imported = await importBaileysAuth();
+    if (imported) {
+      state = imported;
+      revision = 0;
+      await persistState();
+      log("sessão Baileys importada de data/auth para auth-state.json.");
+      return;
+    }
+  }
+
+  if (stateFileCreated) await persistState();
+  log("estado local carregado.");
 }
 
 async function persistState() {
