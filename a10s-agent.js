@@ -2,7 +2,7 @@ import "dotenv/config";
 import fs from "node:fs/promises";
 import path from "node:path";
 import WebSocket from "ws";
-import makeWASocket, { Browsers, BufferJSON, initAuthCreds, proto } from "@whiskeysockets/baileys";
+import makeWASocket, { Browsers, BufferJSON, fetchLatestWaWebVersion, initAuthCreds, proto } from "@whiskeysockets/baileys";
 import { createInterface } from "node:readline/promises";
 import pino from "pino";
 
@@ -13,7 +13,6 @@ const STATE_FILE = path.join(DATA_DIR, "auth-state.json");
 const MIN_RECONNECT_MS = Number(process.env.RECONNECT_MIN_MS || 1000);
 const MAX_RECONNECT_MS = Number(process.env.RECONNECT_MAX_MS || 30000);
 const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
-const BAILEYS_VERSION = [2, 3000, 1056670190];
 
 if (!WS_URL || !A10S_TOKEN) {
   console.error("Configuração ausente: defina WS_URL e A10S_TOKEN no .env.");
@@ -251,7 +250,23 @@ function scheduleLocalReconnect() {
   localReconnectTimer.unref?.();
 }
 
-function startLocalBaileys() {
+async function startLocalBaileys() {
+  if (stopping || handingOff || localSocket) return;
+
+  let version;
+  try {
+    const latest = await fetchLatestWaWebVersion();
+    version = latest.version;
+    if (!Array.isArray(version) || version.length !== 3 || version.some((part) => !Number.isInteger(part))) {
+      throw new Error("versão do WhatsApp Web inválida");
+    }
+    log("versão atual do WhatsApp Web: " + version.join("."));
+  } catch (error) {
+    console.error("[a10s-agent] não foi possível obter a versão atual do WhatsApp Web:", error.message);
+    scheduleLocalReconnect();
+    return;
+  }
+
   if (stopping || handingOff || localSocket) return;
 
   const creds = decode(state.creds);
@@ -261,7 +276,7 @@ function startLocalBaileys() {
   log("iniciando Baileys local no A10s para criar/vincular a sessão.");
   const currentSocket = makeWASocket({
     auth: { creds, keys },
-    version: BAILEYS_VERSION,
+    version,
     logger: localLogger,
     browser: Browsers.ubuntu("Chrome"),
     printQRInTerminal: false,
@@ -270,18 +285,23 @@ function startLocalBaileys() {
   });
   localSocket = currentSocket;
 
-  void currentSocket.requestPairingCode(pairingPhoneNumber)
-    .then((pairingCode) => {
-      if (currentSocket !== localSocket || stopping || handingOff) return;
-      console.log("\n========================================");
-      console.log("[a10s-agent] CÓDIGO DE PAREAMENTO: " + pairingCode);
-      console.log("Digite esse código em WhatsApp > Aparelhos conectados > Conectar com número de telefone.");
-      console.log("========================================\n");
-    })
-    .catch((error) => {
-      if (currentSocket !== localSocket || stopping) return;
-      console.error("[a10s-agent] Não foi possível gerar o código de pareamento:", error.message);
-    });
+  // Aguarda a conexão inicial e registra os eventos antes de solicitar o código.
+  const pairingRequestTimer = setTimeout(() => {
+    if (currentSocket !== localSocket || stopping || handingOff) return;
+    void currentSocket.requestPairingCode(pairingPhoneNumber)
+      .then((pairingCode) => {
+        if (currentSocket !== localSocket || stopping || handingOff) return;
+        console.log("\n========================================");
+        console.log("[a10s-agent] CÓDIGO DE PAREAMENTO: " + pairingCode);
+        console.log("Digite esse código em WhatsApp > Aparelhos conectados > Conectar com número de telefone.");
+        console.log("========================================\n");
+      })
+      .catch((error) => {
+        if (currentSocket !== localSocket || stopping) return;
+        console.error("[a10s-agent] Não foi possível gerar o código de pareamento:", error.message);
+      });
+  }, 5000);
+  pairingRequestTimer.unref?.();
 
   currentSocket.ev.on("creds.update", (update) => {
     Object.assign(creds, update);
