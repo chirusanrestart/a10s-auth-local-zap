@@ -1,14 +1,14 @@
 # a10s-auth-local-zap
 
-Agente local do A10s responsável exclusivamente por manter uma cópia persistente das credenciais e keys da Nina Bot.
+Agente local do A10s responsável por criar a sessão WhatsApp com Baileys, manter uma cópia persistente das credenciais e keys e sincronizá-las com a Nina Bot no Hostless.
 
-- Não inicia Baileys.
-- Não conecta ao WhatsApp.
-- Não executa comandos.
-- Inicia uma conexão WebSocket de saída para o Hostless.
-- Persiste o estado local em `data/auth-state.json`, no armazenamento do Termux.
-- Na primeira inicialização com o estado vazio, importa `creds.json` e os arquivos de keys de `data/auth/` para `data/auth-state.json`.
-- A importação não apaga nem modifica a pasta original `data/auth/`; um estado local já preenchido não é sobrescrito.
+- O primeiro pareamento acontece no próprio A10s, pelo QR Code exibido no terminal.
+- O Baileys local é encerrado depois que o WhatsApp conecta.
+- Só depois do encerramento local o agente conecta ao Hostless e envia o snapshot completo.
+- O Hostless assume a sessão e mantém a conexão WhatsApp ativa.
+- Alterações de credenciais e keys feitas no Hostless são sincronizadas de volta para o A10s.
+- O estado persistente fica em `data/auth-state.json`.
+- O agente não importa mais uma sessão antiga de `data/auth/`; uma sessão nova é inicializada quando não há credenciais no estado local.
 
 ## Instalação no A10s
 
@@ -25,53 +25,45 @@ npm start
 
 Configure `WS_URL=wss://nina-bot.hostless.app/a10s` e o mesmo `A10S_TOKEN` configurado no Hostless.
 
-## Sincronização
+## Primeiro pareamento
 
-1. O A10s conecta ao WebSocket da Nina.
-2. Envia `auth` com o token, o identificador do agente e a versão do protocolo.
-3. Após receber `auth:ok`, envia `storage:snapshot` com a revisão, credenciais e keys locais.
-4. A Nina restaura esse snapshot em RAM e responde `storage:ready`.
-5. Quando a Nina envia `storage:patch`, o A10s aplica as alterações, grava o estado local e responde `storage:ack`.
-6. A Nina só considera a sincronização confirmada depois do ACK.
+1. Inicie o agente com `npm start`.
+2. O Baileys será iniciado localmente no A10s.
+3. Escaneie o QR Code exibido no terminal usando WhatsApp > Aparelhos conectados.
+4. Aguarde a mensagem informando que o WhatsApp conectou e que a sessão local foi encerrada.
+5. O agente então conecta ao Hostless, envia `creds` e `keys`, e aguarda a confirmação `storage:ready`.
+6. Depois da sincronização, o Hostless assume a conexão WhatsApp.
 
-Exemplo da autenticação enviada pelo agente:
+Não inicie manualmente outro Baileys usando a mesma sessão durante a transferência. O agente encerra a conexão local antes de entregar o snapshot ao Hostless.
 
-```json
-{
-  "type": "auth",
-  "token": "TOKEN_COMPARTILHADO",
-  "client": "a10s-auth-local-zap",
-  "protocol": 1
-}
-```
+## Reinicializações
 
-O token é enviado somente pelo WebSocket WSS e nunca é gravado no arquivo de estado.
+Se `auth-state.json` já tiver `creds.registered: true`, o agente não solicita outro QR. Ele envia a sessão existente diretamente ao Hostless.
+
+Se o pareamento ainda não foi concluído, o agente retoma o Baileys local usando as credenciais salvas e exibe o QR atualizado quando necessário.
 
 ## Armazenamento local
 
 ```text
 data/
-├── auth/                 # sessão Baileys original, importada sem alteração
-│   ├── creds.json
-│   └── <tipo>-<id>.json
-└── auth-state.json        # estado usado na sincronização
+└── auth-state.json
 ```
 
-Formato lógico:
+O estado contém:
 
-```json
-{
-  "version": 1,
-  "revision": 0,
-  "creds": {},
-  "keys": {
-    "pre-key": {},
-    "session": {}
-  }
-}
-```
+- `creds`: credenciais Baileys serializadas com `BufferJSON`.
+- `keys`: grupos de keys Baileys serializados com `BufferJSON`.
+- `revision`: revisão usada pelo protocolo de sincronização.
 
 As gravações são serializadas e atômicas, usando arquivo temporário e rename. O arquivo recebe permissão restrita `0600`.
+
+## Sincronização
+
+1. O A10s autentica no WebSocket com o token compartilhado.
+2. Envia `storage:snapshot` com a revisão, credenciais e keys.
+3. A Nina restaura o snapshot em RAM e inicia o Baileys no Hostless.
+4. A Nina responde `storage:ready`.
+5. Quando a Nina envia `storage:patch`, o A10s aplica as alterações, grava o estado local e responde `storage:ack`.
 
 ## Segurança
 
@@ -79,4 +71,4 @@ As gravações são serializadas e atômicas, usando arquivo temporário e renam
 - Use um token aleatório forte, igual nos dois lados.
 - Nunca faça commit do `.env` ou de `data/`.
 - Não registre tokens, credenciais ou conteúdo das keys nos logs.
-- A cópia ativa no Hostless existe somente na RAM; a cópia persistente fica no A10s.
+- A cópia persistente fica no A10s; a cópia ativa do Hostless existe em RAM.
